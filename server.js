@@ -5,6 +5,7 @@ const path = require("path");
 const crypto = require("crypto");
 const cookieParser = require("cookie-parser");
 const { Server } = require("socket.io");
+const { pool, initDb } = require("./db");
 
 const app = express();
 const server = http.createServer(app);
@@ -101,7 +102,6 @@ io.use((socket, next) => {
 });
 
 
-const rooms = {};
 
 //ranfom link
 function generateRoomID(length = 10){
@@ -115,33 +115,75 @@ function generateRoomID(length = 10){
   return roomID;
 }
 
-function getRoom(name) {
-  return rooms[name] || null;
+
+async function getRoomState(roomId) {
+  const roomRes = await pool.query(
+    "SELECT id, current_video FROM rooms WHERE id = $1",
+    [roomId]
+  );
+  if (roomRes.rowCount === 0) return null;
+
+  const queueRes = await pool.query(
+    "SELECT id, video_id, title FROM queue_items WHERE room_id = $1 ORDER BY id ASC",
+    [roomId]
+  );
+
+  return {
+    id: roomRes.rows[0].id,
+    current: roomRes.rows[0].current_video,
+    queue: queueRes.rows.map((row) => ({
+      id: row.video_id,
+      title: row.title || row.video_id,
+    })),
+  };
 }
-
-
-
 
 
 //Controll the state of broadcasting so everyone is synced together
-function broadcastState(name) {
-  const room = getRoom(name);
-  io.to(name).emit("queue-updated", {
-    current: room.current,
-    queue: room.queue,
+async function broadcastState(roomId) {
+  const state = await getRoomState(roomId);
+  if(!state) return;
+  io.to(roomId).emit("queue-updated", {
+    current: state.current,
+    queue: state.queue,
   });
 }
 
-function playNext(name) {
-  const room = getRoom(name);
-  const next = room.queue.shift();
-  room.current = next
-        ? (typeof next === "string" ? next : next.id)
-        : null;
-  if (room.current) {
-    io.to(name).emit("play-video", room.current);
+async function playNext(roomId) {
+  const client = await pool.connect();
+  let nextVideoId = null;
+
+  try {
+    await client.query("BEGIN");
+
+    const nextRes = await client.query(
+      `DELETE FROM queue_items
+       WHERE id = (
+         SELECT id FROM queue_items
+         WHERE room_id = $1
+         ORDER BY id ASC
+         LIMIT 1
+       )
+       RETURNING video_id`,
+      [roomId]
+    );
+    nextVideoId = nextRes.rowCount > 0 ? nextRes.rows[0].video_id : null;
+    await client.query(
+      "UPDATE rooms SET current_video = $1 WHERE id = $2",
+      [nextVideoId, roomId]
+    );
+    await client.query("COMMIT");
+  }catch (err){
+    await client.query("ROLLBACK");
+    console.error("playNext error:", err);
+    return;
+  }finally {
+    client.release();
   }
-  broadcastState(name);
+if (nextVideoId) {
+    io.to(roomId).emit("play-video", nextVideoId);
+  }
+  await broadcastState(roomId);
 }
 
 //getting a title from youtube url
@@ -160,30 +202,56 @@ async function youtubeTitleVideo(videoId){
 
 }
 io.on("connection", (socket) => {
-  console.log("socket server on ong");
+  console.log("socket server on going");
+  socket.on("create-room", async (callback) => {
+    try {
+      let roomID;
+      let inserted = false;
+
+      while (!inserted) {
+        roomID = generateRoomID();
+        const res = await pool.query(
+          "INSERT INTO rooms (id, current_video) VALUES ($1, NULL) ON CONFLICT (id) DO NOTHING RETURNING id",
+          [roomID]
+        );
+        if (res.rowCount > 0) inserted = true;
+      }
+
+      socket.join(roomID);
+      socket.data.roomID = roomID;
+      if (callback) callback({ success: true, roomID });
+    } catch (err) {
+      console.error("create-room error:", err);
+      if (callback) callback({ success: false });
+    }
+  });
 
   socket.on("join-room", async (roomName, callback) => {
     // Check the current state of the room. If the queue is not empty play the video
-    const state = getRoom(roomName);
-    
-    if (!state) {
-      if (callback) callback({ success: false });
-    return;
-  }
+    try {
+      const state = await getRoomState(roomName);
+      if (!state) {
+        if (callback) callback({ success: false });
+        return;
+      }
     const existingUsers = await io.in(roomName).fetchSockets();
     socket.join(roomName);
     socket.data.roomID = roomName;
+
     console.log(socket.id + " joined " + roomName);
 
   if (callback) {
     callback({ success: true });
-  }
 
+  }
+    const msgRes = await pool.query(
+        "SELECT username, body, sent_at FROM messages WHERE room_id = $1 ORDER BY id ASC LIMIT 100",
+        [roomName]
+      );
+    socket.emit("message-history", msgRes.rows);
     socket.emit("queue-updated", { current: state.current, queue: state.queue });
     //Recording time stamps + syncing
     if (state.current){
-      socket.emit("play-video", state.current);
-
       if(existingUsers.length > 0){
         //gets video timestamp from the user already in the room
         io.to(existingUsers[0].id).emit("get-sync", socket.id);
@@ -192,6 +260,10 @@ io.on("connection", (socket) => {
         socket.emit("play-video", state.current);
       }
     }
+  } catch(err){
+    console.error("join-room error:", err);
+    if (callback) callback({ success: false });
+  }
   });
 
   // use exisitng user timestamp to catch new user up to speed
@@ -211,85 +283,91 @@ io.on("connection", (socket) => {
     });
 });
 
-  socket.on("send-message", (data) => {
-    io.to(data.room).emit("receive-message", data.message);
+socket.on("send-message", async (data) => {
+    if (!data || !data.room || !data.message) return;
+    const text = String(data.message).trim();
+    if (!text) return;
+
+    const username = socket.data.username || "Guest";
+
+    try {
+      const inserted = await pool.query(
+        `INSERT INTO messages (room_id, username, body)
+         VALUES ($1, $2, $3)
+         RETURNING username, body, sent_at`,
+        [data.room, username, text]
+      );
+      io.to(data.room).emit("receive-message", inserted.rows[0]);
+    } catch (err) {
+      console.error("send-message error:", err);
+    }
   });
 
   // Add a video to the end of the queue. data = { room, video }
   socket.on("add-to-queue", async(data) => {
     if (!data || !data.room || !data.video) return;
-    const room = getRoom(data.room);
+    const room = await getRoomState(data.room);
+    if (!room) return;
     const title = await youtubeTitleVideo(data.video);
 
     if (!room.current) {
-      room.current = data.video;
-      io.to(data.room).emit("play-video", data.video);
-    } else {
-      room.queue.push({ 
-            id: data.video,
-            title: title});
-    } 
-    broadcastState(data.room);
+     await pool.query(
+          "UPDATE rooms SET current_video = $1 WHERE id = $2",
+          [data.video, data.room]
+        );
+        io.to(data.room).emit("play-video", data.video);
+      } else {
+        await pool.query(
+          "INSERT INTO queue_items (room_id, video_id, title) VALUES ($1, $2, $3)",
+          [data.room, data.video, title]
+        );
+      }
+    await broadcastState(data.room);
   });
 
   //Enable to the video up//
-socket.on("broadcast-video", (data) =>{
-  const room = getRoom(data.room)
-
-  if (room.current) return;
-
-  room.current = data.video;
-  
-  io.to(data.room).emit("play-video",room.current)
-  broadcastState(data.room)
+socket.on("broadcast-video", async(data) =>{
+  if(!data || !data.room || !data.video) return;
+  const room = await getRoomState(data.room);
+  if (!room || room.current) return;
+  await pool.query(
+        "UPDATE rooms SET current_video = $1 WHERE id = $2",
+        [data.video, data.room]
+      );
+  io.to(data.room).emit("play-video", data.video);
+  await broadcastState(data.room);
 })
 
   // skip to the next video if someone clicked the button
-  socket.on("next-video", (data) => {
-   
-
+  socket.on("next-video", async(data) => {
     if (!data || !data.room) return;
-    const room = getRoom(data.room);
-    
+    const room = await getRoomState(data.room);
+    if (!room) return;
     if (data.from && data.from !== room.current) return;
-    playNext(data.room);
+    await playNext(data.room);
   });
 
-  socket.on("create-room", (callback) => {
-    let roomID;
-
-    do {
-      roomID = generateRoomID();
-    } while (rooms[roomID]);
-
-    rooms[roomID] = {
-      queue: [],
-      current: null
-    };
-
-    socket.join(roomID);
-    socket.data.roomID = roomID;
-
-    console.log("created room:" + roomID);
-    callback({success:true, roomID});
-  })
   
 socket.on("disconnecting", async () => {
     const roomID = socket.data.roomID;
 
-    if (!roomID || !rooms[roomID]) return;
+    if (!roomID) return;
 
     const sockets = await io.in(roomID).fetchSockets();
-
     if (sockets.length <= 1) {
-        delete rooms[roomID];
-        console.log("Deleted empty room:", roomID);
+        await pool.query("DELETE FROM rooms WHERE id = $1", [roomID]);
     }
 });
 
 });
 
-
-server.listen(port, hostname, () => {
-  console.log(`http://${hostname}:${port}`);
+initDb()
+  .then(() => {
+    server.listen(port, hostname, () =>{
+      console.log(`http://${hostname}:${port}`);
+    })
+  })
+.catch((err) => {
+    console.error("Failed to initialize database:", err);
+    process.exit(1);
 });

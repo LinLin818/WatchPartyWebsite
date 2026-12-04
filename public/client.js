@@ -81,7 +81,8 @@ async function fetchVideoTitle(id){
     if(!id)return '';
     if(titleNameStorage[id]) return titleNameStorage[id];
     try{
-        const url = `https://youtube.com{id}&format=json`;
+       const videoUrl = `https://www.youtube.com/watch?v=${id}`;
+        const url = `https://www.youtube.com/oembed?url=${encodeURIComponent(videoUrl)}&format=json`;
         const res = await fetch(url);
         const data = await res.json();
         titleNameStorage[id] = data.title;
@@ -247,9 +248,13 @@ document.getElementById("send").onclick = () => {
     box.value = "";
 };
 
-socket.on("receive-message", (message) => {
+socket.on("receive-message", (payload) => {
     const li = document.createElement("li");
-    li.textContent = message;
+    if (typeof payload === "string") {
+        li.textContent = payload;
+    } else if (payload) {
+        li.textContent = payload.body ?? payload.message ?? "";
+    }
     document.getElementById("messages").appendChild(li);
 });
 
