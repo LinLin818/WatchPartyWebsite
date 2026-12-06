@@ -9,7 +9,27 @@ const { pool, initDb } = require("./db");
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server);
+
+//recovery for when solo watcher refreshes
+const io = new Server(server, {
+    connectionStateRecovery: {
+        maxDisconnectionDuration: 60 * 1000,
+        skipMiddlewares: false
+    }
+});
+
+const roomPlayback = new Map();
+
+function resetPlayback(roomId) {
+  roomPlayback.set(roomId, { time: 0, playing: true, updatedAt: Date.now() });
+}
+
+function getEstimatedTime(roomId) {
+  const p = roomPlayback.get(roomId);
+  if (!p) return 0;
+  return p.playing ? p.time + (Date.now() - p.updatedAt) / 1000 : p.time;
+}
+
 const port = 3000;
 const hostname = "localhost";
 
@@ -181,7 +201,8 @@ async function playNext(roomId) {
     client.release();
   }
 if (nextVideoId) {
-    io.to(roomId).emit("play-video", nextVideoId);
+  resetPlayback(roomId);
+  io.to(roomId).emit("play-video", { video: nextVideoId, start: 0 });
   }
   await broadcastState(roomId);
 }
@@ -201,7 +222,46 @@ async function youtubeTitleVideo(videoId){
   }
 
 }
+
+//recovery functions
+const roomDeletionTimers = new Map();
+
+function cancelRoomDeletion(roomID) {
+    const timer = roomDeletionTimers.get(roomID);
+
+    if (timer) {
+      clearTimeout(timer);
+      roomDeletionTimers.delete(roomID);
+    }
+}
+
+function scheduleRoomDeletion(roomID) {
+    if (roomDeletionTimers.has(roomID)) return;
+    
+    const timer = setTimeout(async () => {
+      
+      roomDeletionTimers.delete(roomID);
+      try {
+        const sockets = await io.in(roomID).fetchSockets();
+        
+        if (sockets.length === 0) {
+          await pool.query("DELETE FROM rooms WHERE id = $1",[roomID]);
+            // Delete the stored playback state too
+          roomPlayback.delete(roomID);
+          console.log("Deleted inactive room:", roomID);
+        }
+      } catch (err) {
+        console.error("Room deletion error:", err);
+      }}, 60 * 1000);
+      
+      roomDeletionTimers.set(roomID, timer);
+}
+
 io.on("connection", (socket) => {
+  if (socket.recovered && socket.data.roomID) {
+    cancelRoomDeletion(socket.data.roomID);
+  }
+
   console.log("socket server on going");
   socket.on("create-room", async (callback) => {
     try {
@@ -230,12 +290,14 @@ io.on("connection", (socket) => {
     // Check the current state of the room. If the queue is not empty play the video
     try {
       const state = await getRoomState(roomName);
+      console.log("Room state:", state);
       if (!state) {
         if (callback) callback({ success: false });
         return;
       }
     const existingUsers = await io.in(roomName).fetchSockets();
     socket.join(roomName);
+    cancelRoomDeletion(roomName);
     socket.data.roomID = roomName;
 
     console.log(socket.id + " joined " + roomName);
@@ -252,12 +314,14 @@ io.on("connection", (socket) => {
     socket.emit("queue-updated", { current: state.current, queue: state.queue });
     //Recording time stamps + syncing
     if (state.current){
+
+      console.log("Sending video to:", socket.id, state.current);
+
+      socket.emit("play-video", { video: state.current, start: getEstimatedTime(roomName) });
+
       if(existingUsers.length > 0){
         //gets video timestamp from the user already in the room
         io.to(existingUsers[0].id).emit("get-sync", socket.id);
-      } else {
-        // or just play from start
-        socket.emit("play-video", state.current);
       }
     }
   } catch(err){
@@ -277,11 +341,18 @@ io.on("connection", (socket) => {
 
   // pass play/pause straight to everyone else in the room
  socket.on("video-sync", (data) => {
+  if (!data || !data.room) return;
+  roomPlayback.set(data.room, {
+    time: data.time,
+    playing: data.action == "play",
+    updatedAt: Date.now(),
+  });
     socket.to(data.room).emit("video-sync", {
         action: data.action,
         time: data.time
     });
 });
+
 
 socket.on("send-message", async (data) => {
     if (!data || !data.room || !data.message) return;
@@ -315,7 +386,8 @@ socket.on("send-message", async (data) => {
           "UPDATE rooms SET current_video = $1 WHERE id = $2",
           [data.video, data.room]
         );
-        io.to(data.room).emit("play-video", data.video);
+        resetPlayback(data.room);
+        io.to(data.room).emit("play-video", { video: data.video, start: 0 });
       } else {
         await pool.query(
           "INSERT INTO queue_items (room_id, video_id, title) VALUES ($1, $2, $3)",
@@ -334,7 +406,8 @@ socket.on("broadcast-video", async(data) =>{
         "UPDATE rooms SET current_video = $1 WHERE id = $2",
         [data.video, data.room]
       );
-  io.to(data.room).emit("play-video", data.video);
+  resetPlayback(data.room);
+  io.to(data.room).emit("play-video", { video: data.video, start: 0 });
   await broadcastState(data.room);
 })
 
@@ -347,15 +420,19 @@ socket.on("broadcast-video", async(data) =>{
     await playNext(data.room);
   });
 
-  
-socket.on("disconnecting", async () => {
+socket.on("disconnect", async () => {
     const roomID = socket.data.roomID;
-
+    
     if (!roomID) return;
-
-    const sockets = await io.in(roomID).fetchSockets();
-    if (sockets.length <= 1) {
-        await pool.query("DELETE FROM rooms WHERE id = $1", [roomID]);
+    
+    try {
+      const sockets = await io.in(roomID).fetchSockets();
+      
+      if (sockets.length === 0) {
+        scheduleRoomDeletion(roomID);
+      }
+    }catch (err) {
+      console.error("Disconnect cleanup error:", err);
     }
 });
 

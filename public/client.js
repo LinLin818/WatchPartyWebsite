@@ -7,6 +7,7 @@ let player = null;         // YouTube player instance
 let pendingVideo;          // video to load once the player is ready
 
 let applyingRemoteSync = false;
+let pendingSync = null;
 
 async function loadUsername() {
     try {
@@ -62,16 +63,23 @@ function extractVideoId(input) {
 
     return null;
 }
+let pendingStart = 0;
 
-function loadVideo(id) {
+function loadVideo(id, startSeconds = 0) {
     currentVideo = id;
-    
-    if (!player || !player.loadVideoById) {
-        pendingVideo = id; // player not ready yet
+
+    if (!playerReady || !player) {
+        pendingVideo = id;
+        pendingStart = startSeconds;
         return;
     }
+
+    pendingVideo = undefined;
+
     if (id) {
-        player.loadVideoById(id);
+        applyingRemoteSync = true;
+        player.loadVideoById({videoId: id, startSeconds});
+        setTimeout(() => {applyingRemoteSync = false;}, 1000);
     } else {
         player.stopVideo();
     }
@@ -93,61 +101,84 @@ async function fetchVideoTitle(id){
     }
 }
 // ---------- YouTube player ----------
-window.onYouTubeIframeAPIReady = () => {
+let playerReady = false;
+
+function initializeYouTubePlayer() {
+    if (player) return;
+
+    console.log("DEBUG: Initializing YouTube player");
+
     player = new YT.Player("player", {
         height: "100%",
         width: "600",
+
         playerVars: {
             autoplay: 1
         },
+
         events: {
             onReady: () => {
-                if (pendingVideo !== undefined) loadVideo(pendingVideo);
+                console.log("DEBUG: YouTube player ready");
+
+                playerReady = true;
+
+                if (pendingVideo !== undefined) {
+                    loadVideo(pendingVideo, pendingStart);
+                }
             },
+
             onStateChange: (e) => {
-                // Video finished -> ask the server for the next one
-                if (e.data === YT.PlayerState.ENDED && currentVideo) {
-                    socket.emit("next-video", { room: currentRoom, from: currentVideo });
+                if (applyingRemoteSync) return;
+                if (!currentRoom || !currentVideo) return;
+
+                // Video ended
+                if (e.data === YT.PlayerState.ENDED) {
+                    socket.emit("next-video", {
+                        room: currentRoom,
+                        from: currentVideo
+                    });
                     return;
                 }
-                //Don't resend changes from another user
-                if (applyingRemoteSync) return;
 
-                //User pressed play
-                if (e.data === YT.PlayerState.PLAYING){
+                // Video playing
+                if (e.data === YT.PlayerState.PLAYING) {
                     socket.emit("video-sync", {
                         room: currentRoom,
                         action: "play",
                         time: player.getCurrentTime()
+                    });
 
-                });
-                if(e.data === YT.PlayerState.PLAYING && currentVideo){
                     const title = player.getVideoData?.()?.title;
-                    if(title){
-                         titleNameStorage[currentVideo] = title;
-                         document.getElementById('now-playing').textContent = "Now playing: " + title;
+
+                    if (title) {
+                        titleNameStorage[currentVideo] = title;
+
+                        document.getElementById("now-playing").textContent =
+                            "Now playing: " + title;
                     }
-
                 }
-                
-                }
-                if (applyingRemoteSync) return;
 
-
-                //User pressed pauge 
-                   if (e.data === YT.PlayerState.PAUSED){
+                // Video paused
+                if (e.data === YT.PlayerState.PAUSED) {
                     socket.emit("video-sync", {
                         room: currentRoom,
                         action: "pause",
                         time: player.getCurrentTime()
-
-                });
+                    });
                 }
-
             }
         }
     });
-};
+}
+
+// YouTube API calls this when it finishes loading
+window.onYouTubeIframeAPIReady = initializeYouTubePlayer;
+
+// If the API already loaded before this script,
+// initialize the player immediately.
+if (window.YT && window.YT.Player) {
+    initializeYouTubePlayer();
+}
 
 // ---------- Rooms & chat ----------
 
@@ -209,36 +240,51 @@ document.getElementById("join-room").onclick = () => {
 
 
     // Automatically join room if URL contains a room ID
-const pathParts = window.location.pathname.split("/");
-const roomFromURL = pathParts[2];
 
-if (roomFromURL) {
-    
-    const joinRoomFromURL = () => {
-        
-        socket.emit("join-room", roomFromURL, (response) => {
-            
-            if (!response || !response.success) {
-                alert("Room does not exist!");
-                history.pushState({}, "", "/");
-                return;
-            }
-            
-            currentRoom = roomFromURL;
 
-            document.getElementById("room-info").textContent = "Room ID: " + currentRoom;
-            enableRoom();
-            console.log("Joined room:", currentRoom);
-        });
-
-    };
-
-    if (socket.connected) {
-        joinRoomFromURL();
-    } else {
-        socket.once("connect", joinRoomFromURL);
-    }
+// Get room ID from the current URL
+function getRoomFromURL() {
+    const parts = window.location.pathname.split("/");
+    return parts[1] === "room" ? parts[2] : null;
 }
+
+// Restore room when navigating
+function restoreRoomFromURL() {
+    const roomID = getRoomFromURL();
+    
+    if (!roomID || !socket.connected) return;
+
+    socket.emit("join-room", roomID, (response) => {
+        if (!response || !response.success) {
+            console.error("Could not restore room:", roomID);
+            return;
+        }
+        currentRoom = roomID;
+        document.getElementById("room-info").textContent = "Room ID: " + currentRoom;
+        enableRoom();
+        console.log("Restored room:", currentRoom);
+    });
+}
+
+// Handle browser back and forward buttons
+window.addEventListener("popstate", () => {
+    restoreRoomFromURL();
+});
+
+// Handle page restoration from browser cache
+window.addEventListener("pageshow", (event) => {
+    if (event.persisted) {
+        if (socket.connected) {
+            restoreRoomFromURL();
+        } else {
+            socket.connect();
+        }
+    }
+});
+
+socket.on("connect", () => {
+    restoreRoomFromURL();
+});
 
 // Chat: send a text message to everyone in the room
 document.getElementById("send").onclick = () => {
@@ -283,8 +329,9 @@ document.getElementById("skip").onclick = () => {
     socket.emit("next-video", { room: currentRoom });
 };
 
-socket.on("play-video", (id) => {
-    loadVideo(id);
+socket.on("play-video", ({ video, start }) => {
+    console.log("DEBUG: Received video:", video, "at", start);
+    loadVideo(video, start || 0);
 });
 
 
