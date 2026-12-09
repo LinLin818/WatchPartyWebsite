@@ -196,11 +196,12 @@ function enableRoom() {
 document.getElementById("create-room").onclick = () => {
     socket.emit("create-room", (response) => {
 
-        if (!response || !response.success) {
+                if (!response || !response.success) {
             alert("Could not create room");
             return;
         }
         
+        if (currentRoom) resetRoomUI();
         currentRoom = response.roomID;
 
         // Update the URL
@@ -222,11 +223,11 @@ document.getElementById("join-room").onclick = () => {
     }
     
     socket.emit("join-room", roomID, (response) => {
-        if (!response || !response.success) {
+              if (!response || !response.success) {
             return alert("Room does not exist!");
         }
 
-        
+        if (currentRoom && currentRoom !== roomID) resetRoomUI();
         currentRoom = roomID;
 
         // Update URL
@@ -373,6 +374,52 @@ socket.on("queue-updated", ({ current, queue }) => {
             ? video
             : video.title;
 
+        list.appendChild(li);
+    });
+});
+
+// clear the old room's video, queue, history and chat when switching rooms
+function resetRoomUI() {
+    loadVideo(null); // stops the old room's video
+    document.getElementById("now-playing").textContent = "Nothing playing";
+    document.getElementById("queue").innerHTML = "";
+    document.getElementById("history").innerHTML =
+        '<li class="history-empty">Nothing watched yet</li>';
+    document.getElementById("messages").innerHTML = "";
+}
+
+socket.on("history-updated", (history) => {
+    const list = document.getElementById("history");
+    if (!list) return;
+    list.innerHTML = "";
+
+    if (!history || history.length === 0) {
+        const li = document.createElement("li");
+        li.className = "history-empty";
+        li.textContent = "Nothing watched yet";
+        list.appendChild(li);
+        return;
+    }
+
+    history.forEach((video) => {
+        const li = document.createElement("li");
+        li.className = "history-item";
+
+        const title = document.createElement("span");
+        title.textContent = video.title;
+        if (video.watchedAt) {
+            title.title = "Watched " + new Date(video.watchedAt).toLocaleString();
+        }
+
+        const replay = document.createElement("button");
+        replay.textContent = "Add to Queue";
+        replay.onclick = () => {
+            if (!currentRoom) return;
+            socket.emit("add-to-queue", { room: currentRoom, video: video.id });
+        };
+
+        li.appendChild(title);
+        li.appendChild(replay);
         list.appendChild(li);
     });
 });

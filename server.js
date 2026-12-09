@@ -214,6 +214,7 @@ async function broadcastState(roomId) {
 async function playNext(roomId) {
   const client = await pool.connect();
   let nextVideoId = null;
+  let finishedVideoId = null; 
 
   try {
     await client.query("BEGIN");
