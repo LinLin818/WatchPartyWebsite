@@ -135,6 +135,48 @@ function generateRoomID(length = 10){
   return roomID;
 }
 
+const HISTORY_LIMIT = 50;
+
+async function initHistoryTable() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS watch_history (
+      id SERIAL PRIMARY KEY,
+      room_id TEXT NOT NULL,
+      video_id TEXT NOT NULL,
+      title TEXT,
+      watched_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await pool.query(
+    "CREATE INDEX IF NOT EXISTS watch_history_room_idx ON watch_history (room_id, id DESC)"
+  );
+}
+//Get Video History
+async function getRoomHistory(roomId) {
+  const res = await pool.query(
+    `SELECT video_id, title, watched_at FROM watch_history
+     WHERE room_id = $1 ORDER BY id DESC LIMIT $2`,
+    [roomId, HISTORY_LIMIT]
+  );
+  return res.rows.map((row) => ({
+    id: row.video_id,
+    title: row.title || row.video_id,
+    watchedAt: row.watched_at,
+  }));
+}
+
+async function addToHistory(roomId, videoId) {
+  const title = await youtubeTitleVideo(videoId);
+  await pool.query(
+    "INSERT INTO watch_history (room_id, video_id, title) VALUES ($1, $2, $3)",
+    [roomId, videoId, title]
+  );
+}
+
+async function broadcastHistory(roomId) {
+  const history = await getRoomHistory(roomId);
+  io.to(roomId).emit("history-updated", history);
+}
 
 async function getRoomState(roomId) {
   const roomRes = await pool.query(
@@ -175,7 +217,11 @@ async function playNext(roomId) {
 
   try {
     await client.query("BEGIN");
-
+      const prevRes = await client.query(
+      "SELECT current_video FROM rooms WHERE id = $1 FOR UPDATE",
+      [roomId]
+    );
+    finishedVideoId = prevRes.rowCount > 0 ? prevRes.rows[0].current_video : null;
     const nextRes = await client.query(
       `DELETE FROM queue_items
        WHERE id = (
@@ -205,6 +251,15 @@ if (nextVideoId) {
   io.to(roomId).emit("play-video", { video: nextVideoId, start: 0 });
   }
   await broadcastState(roomId);
+
+   if (finishedVideoId) {
+    try {
+      await addToHistory(roomId, finishedVideoId);
+      await broadcastHistory(roomId);
+    } catch (err) {
+      console.error("history error:", err);
+    }
+  }
 }
 
 //getting a title from youtube url
@@ -243,8 +298,10 @@ function scheduleRoomDeletion(roomID) {
       roomDeletionTimers.delete(roomID);
       try {
         const sockets = await io.in(roomID).fetchSockets();
+
         
         if (sockets.length === 0) {
+          await pool.query("DELETE FROM watch_history WHERE room_id = $1", [roomID]);
           await pool.query("DELETE FROM rooms WHERE id = $1",[roomID]);
             // Delete the stored playback state too
           roomPlayback.delete(roomID);
@@ -257,6 +314,26 @@ function scheduleRoomDeletion(roomID) {
       roomDeletionTimers.set(roomID, timer);
 }
 
+// leave room 
+async function leaveCurrentRoom(socket, nextRoomID) {
+  const oldRoom = socket.data.roomID;
+  if (!oldRoom || oldRoom === nextRoomID) return;
+
+  socket.leave(oldRoom);
+  socket.data.roomID = null;
+
+  io.to(oldRoom).emit("receive-message", {
+    user: "System",
+    message: `${socket.data.username || "Guest"} left the room`,
+  });
+
+  try {
+    const sockets = await io.in(oldRoom).fetchSockets();
+    if (sockets.length === 0) scheduleRoomDeletion(oldRoom);
+  } catch (err) {
+    console.error("leave-room cleanup error:", err);
+  }
+}
 io.on("connection", (socket) => {
   if (socket.recovered && socket.data.roomID) {
     cancelRoomDeletion(socket.data.roomID);
@@ -276,6 +353,7 @@ io.on("connection", (socket) => {
         );
         if (res.rowCount > 0) inserted = true;
       }
+      await leaveCurrentRoom(socket, roomID); 
 
       socket.join(roomID);
       socket.data.roomID = roomID;
@@ -295,6 +373,7 @@ io.on("connection", (socket) => {
         if (callback) callback({ success: false });
         return;
       }
+      await leaveCurrentRoom(socket, roomName);
     const existingUsers = await io.in(roomName).fetchSockets();
     socket.join(roomName);
     cancelRoomDeletion(roomName);
@@ -312,6 +391,7 @@ io.on("connection", (socket) => {
       );
     socket.emit("message-history", msgRes.rows);
     socket.emit("queue-updated", { current: state.current, queue: state.queue });
+    socket.emit("history-updated", await getRoomHistory(roomName));
     //Recording time stamps + syncing
     if (state.current){
 
@@ -424,6 +504,11 @@ socket.on("disconnect", async () => {
     const roomID = socket.data.roomID;
     
     if (!roomID) return;
+
+      socket.to(roomID).emit("receive-message", {
+      user: "System",
+      message: `${socket.data.username || "Guest"} left the room`,
+    });
     
     try {
       const sockets = await io.in(roomID).fetchSockets();
@@ -439,6 +524,7 @@ socket.on("disconnect", async () => {
 });
 
 initDb()
+  .then(initHistoryTable)
   .then(() => {
     server.listen(port, hostname, () =>{
       console.log(`http://${hostname}:${port}`);
