@@ -386,8 +386,6 @@ iframe#player {
 }
 
 
-
-
 /* =========================================================
    CHAT SIDEBAR
    ========================================================= */
@@ -471,17 +469,36 @@ iframe#player {
 
     flex-shrink: 0;
 
-    width: auto;
     max-width: 85%;
+}
 
-    margin: 0;
+
+/* your messages sit on the right (delete this rule to keep them on the left) */
+
+#messages li.mine {
+    align-self: flex-end;
+}
+
+
+/* name above the bubble */
+
+.chat-name {
+    margin: 0 0 4px 4px;
+
+    color: var(--purple);
+
+    font-size: 12px;
+    font-weight: bold;
+}
+
+
+.bubble {
+    width: fit-content;
 
     padding: 10px 14px;
 
-    background: var(--pink-light);
     color: var(--purple-dark);
 
-    border: 1px solid var(--pink-light);
     border-radius: 4px 12px 12px 12px;
 
     line-height: 1.4;
@@ -490,11 +507,32 @@ iframe#player {
 }
 
 
-#messages li:nth-child(even) {
+/* your messages */
+
+.mine .bubble {
+    background: var(--pink-light);
+
+    border: 1px solid var(--pink);
+    border-radius: 12px 4px 12px 12px;
+}
+
+
+/* everyone else's messages */
+
+.other .bubble {
     background: var(--cream);
 
     border: 1px solid var(--lavender);
-    border-left: 3px solid var(--lavender);
+}
+
+
+/* "left the room" and similar */
+
+.system .bubble {
+    font-size: 13px;
+    font-style: italic;
+
+    opacity: 0.6;
 }
 
 
@@ -679,7 +717,9 @@ iframe#player {
 }
 
 
-
+/* =========================================================
+   HISTORY
+   ========================================================= */
 
 .history-section {
     width: 100%;
@@ -780,5 +820,3 @@ iframe#player {
 
     opacity: 0.6;
 }
-
-

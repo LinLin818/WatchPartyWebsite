@@ -60,7 +60,7 @@
         </div>
         <ul id="messages"></ul>
     <div class="chat-input-container">
-    <input id="message" placeholder="Join a room to chat" disabled>
+    <input id="message" placeholder="Join a room to chat" disabled onkeydown="if (event.key == 'Enter') send.click()">
     <button id="send" disabled>Send Message</button>
     </div>
     </aside>

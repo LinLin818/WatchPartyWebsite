@@ -9,10 +9,12 @@ let pendingVideo;          // video to load once the player is ready
 let applyingRemoteSync = false;
 let pendingSync = null;
 
+let myUsername = " "; //users dont need to see their own in chat
 async function loadUsername() {
     try {
         const res = await fetch("/api/username");
         const data = await res.json();
+        myUsername = data.username;
         showUsername(data.username);
     } catch (e) {
         showUsername("Guest");
@@ -33,11 +35,12 @@ if (newNameBtn) {
             body: JSON.stringify({ socketId: socket.id }),
         });
         const data = await res.json();
+        myUsername = data.username;
         showUsername(data.username);
     };
 }
 
-loadUsername();
+const usernameReady = loadUsername();
 
 // ---------- Helpers ----------
 function extractVideoId(input) {
@@ -295,14 +298,37 @@ document.getElementById("send").onclick = () => {
     box.value = "";
 };
 
-socket.on("receive-message", (payload) => {
+function showMessage(payload){
     const li = document.createElement("li");
-    if (typeof payload === "string") {
-        li.textContent = payload;
-    } else if (payload) {
-        li.textContent = payload.body ?? payload.message ?? "";
+    const bubble = document.createElement("div");
+    bubble.className = "bubble"; 
+
+    if (payload.username == myUsername){
+        li.className = "mine"; //dont see own username
+        bubble.textContent = payload.body; 
+    } else if (payload.username){
+        li.className = "other";
+
+        const name = document.createElement("div");
+        name.className = "chat-name";
+        name.textContent = payload.username;
+        li.appendChild(name);
+
+        bubble.textContent = payload.body; 
+    } else {
+        li.className = "system";
+        bubble.textContent = payload.message; //system message when leaves room
     }
+    li.appendChild(bubble);
     document.getElementById("messages").appendChild(li);
+}
+
+socket.on("receive-message", showMessage);
+
+socket.on("message-history", async (messages) => {
+    await usernameReady;
+    document.getElementById("messages").innerHTML = "";
+    messages.forEach(showMessage);
 });
 
 // ---------- Queue ----------
