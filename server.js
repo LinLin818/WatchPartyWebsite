@@ -90,37 +90,41 @@ app.get("/api/username", (req, res) => {
 //names that users cannot name themselves
 const RESERVED_NAMES = ["system", "guest", "admin"];
 
+function nameTaken(name, ownName) {
+  const lower = name.toLowerCase();
+  if (ownName && ownName.toLowerCase() === lower) return false;
+  for (const [, s] of io.sockets.sockets) {
+    if (s.data.username && s.data.username.toLowerCase() === lower) return true;
+  }
+  return false;
+}
+
+// changing names
+function applyRename(socketId, oldName, newName) {
+  const s = socketId && io.sockets.sockets.get(socketId);
+  if (!s || s.data.username !== oldName) return;
+  s.data.username = newName;
+  for (const room of s.rooms) {
+    if (room !== s.id) {
+      io.to(room).emit("receive-message", {
+        user: "System",
+        message: `${oldName} is now ${newName}`,
+      });
+    }
+  }
+}
+
 
 app.post("/api/username/regenerate", (req, res) => {
   const oldName = req.username;
-  const newName = generateUsername();
+   let newName;
+  do { newName = generateUsername(); } while (nameTaken(newName));
   setUsernameCookie(res, newName);
-
-  // Update the live socket too, so chat uses the new name right away
-  const socketId = req.body && req.body.socketId;
-  const s = socketId && io.sockets.sockets.get(socketId);
-  if (s && s.data.username === oldName) {
-    s.data.username = newName;
-    for (const room of s.rooms) {
-      if (room !== s.id) {
-        io.to(room).emit("receive-message", {
-          user: "System",
-          message: `${oldName} is now ${newName}`,
-        });
-      }
-    }
-  }
- res.json({ username: newName });
+  applyRename(req.body && req.body.socketId, oldName, newName);
+  res.json({ username: newName });
 });
 
 
-io.use((socket, next) => {
-  cookieMiddleware(socket.request, {}, () => {
-    const name = socket.request.signedCookies && socket.request.signedCookies[COOKIE_NAME];
-    socket.data.username = name || generateUsername();
-    next();
-  });
-});
 
 
 

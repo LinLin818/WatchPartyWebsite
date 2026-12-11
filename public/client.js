@@ -48,9 +48,11 @@ if (nameForm) {
     nameForm.onsubmit = async (e) => {
         e.preventDefault(); 
         const input = document.getElementById("name-input");
+        const errorEl = document.getElementById("name-error");  
         const wanted = input.value.trim();
         errorEl.textContent = "";
         if (!wanted) return;
+        try{
         const res = await fetch("/api/username/set", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -64,6 +66,9 @@ if (nameForm) {
         myUsername = data.username;
         showUsername(data.username);
         input.value = "";
+    }catch (err){
+        errorEL.textContent = "try again";
+    }
        
         }
     };
