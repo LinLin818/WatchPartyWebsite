@@ -40,6 +40,33 @@ if (newNameBtn) {
     };
 }
 
+
+//allowing users pick their own name
+
+const nameForm = document.getElementById("name-form");
+if (nameForm) {
+    nameForm.onsubmit = async (e) => {
+        e.preventDefault(); 
+        const input = document.getElementById("name-input");
+        const wanted = input.value.trim();
+        errorEl.textContent = "";
+        if (!wanted) return;
+        const res = await fetch("/api/username/set", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ username: wanted, socketId: socket.id }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            errorEl.textContent = data.error || "Could not set name";
+            return;
+        }
+        myUsername = data.username;
+        showUsername(data.username);
+        input.value = "";
+       
+        }
+    };
 const usernameReady = loadUsername();
 
 // ---------- Helpers ----------

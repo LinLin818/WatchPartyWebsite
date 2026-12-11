@@ -87,7 +87,8 @@ app.get("/room/:roomId", (req, res) => {
 app.get("/api/username", (req, res) => {
   res.json({ username: req.username });
 });
-
+//names that users cannot name themselves
+const RESERVED_NAMES = ["system", "guest", "admin"];
 
 
 app.post("/api/username/regenerate", (req, res) => {
