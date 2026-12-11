@@ -1,0 +1,92 @@
+# Watch Party
+
+A website for watching YouTube videos together in real time. Create a room, share the link, and everyone in the room watches the same video at the same moment, with a shared queue, watch history and live chat.
+
+## Features
+
+- **Rooms with shareable links.** Create a room and get a random 10-character room ID and a link like `/room/AbC123xYz9`. Anyone with the ID or link can join.
+- **Synced playback.** Play, pause and seeking are shared with everyone in the room. People who join late start at the same point as everyone else.
+- **Shared queue.** Anyone can add YouTube videos to "Up Next". When a video ends, the next one starts, and **Next Video** skips ahead.
+- **Play Now.** Starts a video right away if nothing is playing.
+- **Previously Watched.** Every room keeps a history of the videos it played, with an **Add to Queue** button to watch one again.
+- **Live chat.** Messages are saved, so people who join later see the conversation so far. Your own messages appear on the right, and everyone else's show their name above the bubble.
+- **Temporary usernames.** Every visitor gets a random name such as `SleepyOtter472`. **New name** gives you a different one, and the room sees the change in chat.
+- **Room cleanup.** A room with nobody in it is deleted. Someone who refreshes or briefly loses connection gets back into the room without it being deleted.
+
+## Built with
+
+- **Node.js** and **Express** for the web server
+- **Socket.IO** for real-time sync and chat
+- **PostgreSQL** (through `pg`) for rooms, queues, chat and watch history
+- **YouTube IFrame Player API** for the video player
+- **cookie-parser** for signed username cookies
+- **dotenv** for configuration
+
+## Project structure
+
+```
+.
+├── server.js        # Express + Socket.IO server: rooms, queue, sync, chat, history
+├── db.js            # PostgreSQL connection pool and initDb()
+├── .env            
+├── schema.sql
+└── public/
+    ├── index.html   # Page layout
+    ├── client.js    # Browser code: player, sync, queue, chat, usernames
+    └── style.css    # Styles
+```
+
+## Getting started
+
+### 1. Install what you need
+
+- Node.js
+- PostgreSQL
+
+### 2. Install the packages
+
+```bash
+npm install express socket.io cookie-parser dotenv pg
+```
+
+### 3. Set up the database
+
+Create a database for the app, for example:
+
+```bash
+createdb watchparty
+```
+
+`initDb()` in `db.js` sets up the `rooms`, `queue_items` and `messages` tables. The server creates the `watch_history` table itself when it starts.
+
+### 4. Create a `.env` file
+
+In the project folder:
+
+```
+DATABASE_URL=some-long-random-secret
+COOKIE_SESSION=some-long-random-secret
+```
+
+### 5. Start the server
+
+```bash
+node server.js
+```
+
+Then open **http://localhost:3000**.
+
+## How to use it
+
+1. Click **Create Room**. The room ID appears and the address bar changes to the room's link.
+2. Share the link, or the room ID. Others can open the link, or paste the ID and click **Join Room**.
+3. Paste a YouTube link and click:
+   - **Play Now** to start it right away, if nothing is playing
+   - **Add to Queue** to add it to "Up Next"
+   - **Next Video** to skip to the next video in the queue
+4. Chat in the sidebar. Press Enter or click **Send Message**.
+
+## How syncing works
+
+- When someone plays or pauses, their browser sends the action and the current time to the server, which passes it on to everyone else in the room. 
+
