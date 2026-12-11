@@ -126,6 +126,34 @@ app.post("/api/username/regenerate", (req, res) => {
 
 
 
+app.post("/api/username/set", (req, res) => {
+  const oldName = req.username;
+  const name = String((req.body && req.body.username) || "").trim();
+
+  if (!name) {
+    return res.status(400).json({ error: "Enter a name" });
+  }
+  if (RESERVED_NAMES.includes(name.toLowerCase())) {
+    return res.status(400).json({ error: "That name is reserved" });
+  }
+
+  if (name === oldName) return res.json({ username: name });
+  if (nameTaken(name, oldName)) {
+    return res.status(409).json({ error: "That name is already in use" });
+  }
+
+  setUsernameCookie(res, name);
+  applyRename(req.body && req.body.socketId, oldName, name);
+  res.json({ username: name });
+});
+
+io.use((socket, next) => {
+  cookieMiddleware(socket.request, {}, () => {
+    const name = socket.request.signedCookies && socket.request.signedCookies[COOKIE_NAME];
+    socket.data.username = name || generateUsername();
+    next();
+  });
+});
 
 
 //ranfom link
