@@ -38,20 +38,25 @@
     <button id="skip">Next Video</button>
 
     </div>
-<p>You are <span id="username"></span> <button id="new-name">New name</button></p>
+<form id="name-form">
+        You are <span id="username"></span>
+        <button id="new-name" type="button">Random</button>
+        <input id="name-input" maxlength="20" placeholder="Choose your own name">
+        <button>Set name</button>
+        <span id="name-error" style="color:#d33"></span>
+    </form>
     <div class="queue-section">
     <h3>Up Next</h3>
     <ul id="queue"></ul>
     </div>
 
-    <!-- NEW: previously watched list (start) -->
     <div class="history-section">
     <h3>Previously Watched</h3>
     <ul id="history">
         <li class="history-empty">Nothing watched yet</li>
     </ul>
     </div>
-    <!-- NEW: previously watched list (end) -->
+   
     </section>
 
     <aside class="chat-sidebar">
