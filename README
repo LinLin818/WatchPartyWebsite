@@ -61,7 +61,7 @@ createdb watchparty
 
 ### 4. Create a `.env` file
 
-In the project folder:
+In the project folder change the .env file to your own connection link:
 
 ```
 DATABASE_URL=some-long-random-secret
